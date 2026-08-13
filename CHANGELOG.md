@@ -6,6 +6,7 @@
 
 - Raise the single proxy detection cap from 200 to 500, and add batch delete capabilities in the proxy pool: select multiple entries for `DELETE`, plus a one-click "删除无效" that removes all unhealthy/cooldown entries. New guarded endpoints `POST /api/proxies/batch-delete` and `POST /api/proxies/delete-invalid`.
 - Persist owner-only batch traffic history and show rolling average traffic per batch and per successful account in the live panel.
+- Add an SSO risk panel and CLI that check `botFlagSource` / `policy=deny` from existing SSO cookies without exchanging tokens; panel exports contain redacted state only, while reusable clean SSO remains host-local.
 
 ## 0.4.2 - 2026-08-11
 
