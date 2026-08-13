@@ -5,6 +5,8 @@ venv/
 .env
 .env.monitor
 config.json
+config.json.lock
+config.json.lock.*
 accounts/*
 !accounts/.gitkeep
 cpa_auth/*
