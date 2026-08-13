@@ -4,6 +4,7 @@
 
 ### Added
 
+- Raise the single proxy detection cap from 200 to 500, and add batch delete capabilities in the proxy pool: select multiple entries for `DELETE`, plus a one-click "删除无效" that removes all unhealthy/cooldown entries. New guarded endpoints `POST /api/proxies/batch-delete` and `POST /api/proxies/delete-invalid`.
 - Persist owner-only batch traffic history and show rolling average traffic per batch and per successful account in the live panel.
 
 ## 0.4.2 - 2026-08-11

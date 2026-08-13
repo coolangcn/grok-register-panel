@@ -183,6 +183,39 @@ def test_disable_delete_and_legacy_import():
         assert deleted["summary"]["total"] == 1
 
 
+def test_batch_delete_and_delete_invalid():
+    with IsolatedStore() as base:
+        result = proxy_store.import_proxies(
+            "http://a.example:8000\nhttp://b.example:8001\nhttp://c.example:8002"
+        )
+        assert result["imported_count"] == 3
+
+        # 手动把 b 标记为异常、c 标记为冷却，a 保持健康
+        with proxy_store.exclusive_file_lock(proxy_store.LOCK_PATH):
+            state, _ = proxy_store._read_unlocked()
+            for item in state["items"]:
+                if item["id"].startswith(_id_prefix("http://b.example:8001")):
+                    item["status"] = "unhealthy"
+                elif item["id"].startswith(_id_prefix("http://c.example:8002")):
+                    item["status"] = "cooldown"
+            proxy_store._write_unlocked(state)
+
+        ids = [item["id"] for item in result["items"]]
+        # 批量删除两条
+        r = proxy_store.delete_proxies(ids[:2])
+        assert r["ok"] is True
+        assert r["deleted_count"] == 2
+        assert r["summary"]["total"] == 1
+
+        # 删除无效（异常 / 冷却）——此时只剩健康的一条，无可删
+        r2 = proxy_store.delete_proxies([], invalid_only=True)
+        assert r2["ok"] is False
+
+
+def _id_prefix(url: str) -> str:
+    return proxy_store._proxy_id(url)[:20]
+
+
 def test_async_probe_job_persists_health():
     with IsolatedStore():
         result = proxy_store.import_proxies("http://proxy.example:8080")

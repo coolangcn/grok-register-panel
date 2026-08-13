@@ -36,7 +36,7 @@ LEGACY_PATH = Path(os.environ.get("PROXY_POOL_LEGACY_FILE", str(ROOT / "proxies.
 ALLOWED_SCHEMES = {"http", "https", "socks5", "socks5h"}
 ALLOWED_STATUSES = {"unknown", "healthy", "unhealthy", "cooldown"}
 MAX_IMPORT_ITEMS = 500
-MAX_TEST_ITEMS = 200
+MAX_TEST_ITEMS = 500
 DEFAULT_TEST_TIMEOUT = 8.0
 NETWORK_COOLDOWN_SECONDS = max(
     10, int(os.environ.get("PROXY_NETWORK_COOLDOWN_SECONDS", "90"))
@@ -507,6 +507,37 @@ def delete_proxy(proxy_id: str) -> dict:
         _write_unlocked(state)
     result = read_proxy_pool()
     result["deleted_id"] = proxy_id
+    return result
+
+
+def delete_proxies(proxy_ids: object, *, invalid_only: bool = False) -> dict:
+    """批量删除代理。invalid_only=True 时仅删除检测为无效(异常/冷却)的条目。"""
+    ids = {
+        str(value).strip()
+        for value in (proxy_ids if isinstance(proxy_ids, (list, tuple, set)) else [])
+    }
+    ids.discard("")
+    with exclusive_file_lock(LOCK_PATH):
+        state, _ = _read_unlocked()
+        before = len(state["items"])
+        kept = []
+        deleted_ids = []
+        for item in state["items"]:
+            if invalid_only:
+                if item.get("status") in ("unhealthy", "cooldown"):
+                    deleted_ids.append(item["id"])
+                    continue
+            elif item["id"] in ids:
+                deleted_ids.append(item["id"])
+                continue
+            kept.append(item)
+        if len(kept) == before:
+            return {"ok": False, "error": "没有可删除的代理"}
+        state["items"] = kept
+        _write_unlocked(state)
+    result = read_proxy_pool()
+    result["deleted_count"] = len(deleted_ids)
+    result["deleted_ids"] = deleted_ids
     return result
 
 

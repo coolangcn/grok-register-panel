@@ -33,6 +33,7 @@ from runtime_platform import (
 try:
     from webui.blacklist_store import read_blacklist as read_blacklist_state
     from webui.proxy_store import (
+        delete_proxies,
         delete_proxy,
         import_legacy_proxies,
         import_proxies,
@@ -70,6 +71,7 @@ try:
 except ImportError:  # running as script from webui/
     from blacklist_store import read_blacklist as read_blacklist_state  # type: ignore
     from proxy_store import (  # type: ignore
+        delete_proxies,
         delete_proxy,
         import_legacy_proxies,
         import_proxies,
@@ -2066,12 +2068,16 @@ HTML = r"""<!DOCTYPE html>
             <h2>代理明细</h2>
             <div class="proxy-job mono" id="proxy-test-status" role="status" aria-live="polite">未开始检测</div>
           </div>
-          <button id="proxy-test-all" onclick="testProxies()">检测全部</button>
+          <div class="proxy-actions">
+            <button id="proxy-delete-invalid" onclick="deleteInvalidProxies()">删除无效</button>
+            <button id="proxy-batch-delete" onclick="deleteSelectedProxies()">批量删除</button>
+            <button id="proxy-test-all" onclick="testProxies()">检测全部</button>
+          </div>
         </div>
         <div class="proxy-table-wrap">
           <table class="proxy-table">
-            <thead><tr><th>状态</th><th>代理端点</th><th>出口 / ASN</th><th>延迟</th><th>最近状态</th><th>启用</th><th>操作</th></tr></thead>
-            <tbody id="proxy-body"><tr><td colspan="7" class="proxy-empty">正在读取代理池</td></tr></tbody>
+            <thead><tr><th><input type="checkbox" id="proxy-select-all" aria-label="全选" onchange="toggleSelectAll(this)"/></th><th>状态</th><th>代理端点</th><th>出口 / ASN</th><th>延迟</th><th>最近状态</th><th>启用</th><th>操作</th></tr></thead>
+            <tbody id="proxy-body"><tr><td colspan="8" class="proxy-empty">正在读取代理池</td></tr></tbody>
           </table>
         </div>
       </div>
@@ -2608,6 +2614,7 @@ function renderProxyPool(data) {
     const detail = cooldown || item.last_error || (item.last_checked_at ? ("检测 " + proxyTime(item.last_checked_at)) : "尚未检测");
     const count = (item.failure_count || 0) > 0 ? `<div class="proxy-meta">失败 ${esc(item.failure_count)} / 风控 ${esc(item.risk_count || 0)}</div>` : "";
     return `<tr>
+      <td><input type="checkbox" class="proxy-select-item" value="${item.id}" aria-label="选择 ${esc(item.display_url || "代理")}"/></td>
       <td><span class="proxy-state ${stateClass}">${esc(proxyStatusLabel(status))}</span></td>
       <td><div class="mono proxy-endpoint">${esc(item.display_url || "")}</div><div class="proxy-meta">${item.has_auth ? "凭据已隐藏" : "无鉴权"} / ${esc(item.source || "panel")}</div></td>
       <td><div class="mono">${exit}</div><div class="proxy-meta mono">${asn}</div>${org}</td>
@@ -2616,7 +2623,9 @@ function renderProxyPool(data) {
       <td><input class="proxy-toggle" type="checkbox" aria-label="启用 ${esc(item.display_url || "代理")}" ${item.enabled ? "checked" : ""} onchange="setProxyEnabled('${item.id}', this.checked)"/></td>
       <td><div class="proxy-actions"><button ${status === "testing" ? "disabled" : ""} onclick="testProxies('${item.id}')">检测</button><button class="danger" onclick="deleteProxyItem('${item.id}')">删除</button></div></td>
     </tr>`;
-  }).join("") : '<tr><td colspan="7" class="proxy-empty">代理池为空，可在上方导入单条或批量代理</td></tr>';
+  }).join("") : '<tr><td colspan="8" class="proxy-empty">代理池为空，可在上方导入单条或批量代理</td></tr>';
+  const selectAll = document.getElementById("proxy-select-all");
+  if (selectAll) selectAll.checked = false;
 }
 async function refreshProxies(authHelp = false) {
   try {
@@ -2695,6 +2704,31 @@ async function deleteProxyItem(id) {
     const result = await api("/api/proxies/" + id, { method: "DELETE" });
     renderProxyPool(result);
     setMsg("proxy-msg", "代理已删除", "ok");
+  } catch (e) { setMsg("proxy-msg", String(e.message || e), "err"); }
+}
+function toggleSelectAll(element) {
+  const boxes = document.querySelectorAll(".proxy-select-item");
+  boxes.forEach(box => { box.checked = element.checked; });
+}
+function getSelectedProxyIds() {
+  return Array.from(document.querySelectorAll(".proxy-select-item:checked")).map(box => box.value);
+}
+async function deleteSelectedProxies() {
+  const ids = getSelectedProxyIds();
+  if (!ids.length) { setMsg("proxy-msg", "请先勾选要删除的代理", "err"); return; }
+  if (!confirm("确定删除选中的 " + ids.length + " 条代理？")) return;
+  try {
+    const result = await api("/api/proxies/batch-delete", { method: "POST", body: JSON.stringify({ ids }) });
+    renderProxyPool(result);
+    setMsg("proxy-msg", "已删除 " + (result.deleted_count || 0) + " 条代理", "ok");
+  } catch (e) { setMsg("proxy-msg", String(e.message || e), "err"); }
+}
+async function deleteInvalidProxies() {
+  if (!confirm("确定删除所有检测为无效（异常 / 冷却）的代理？")) return;
+  try {
+    const result = await api("/api/proxies/delete-invalid", { method: "POST", body: JSON.stringify({}) });
+    renderProxyPool(result);
+    setMsg("proxy-msg", "已删除 " + (result.deleted_count || 0) + " 条无效代理", "ok");
   } catch (e) { setMsg("proxy-msg", String(e.message || e), "err"); }
 }
 function currentEmailProviderDefinition(provider = selectedEmailProvider) {
@@ -3684,6 +3718,20 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     code = 400
                 self._json(code, result)
+            except Exception as e:
+                self._json(400, {"ok": False, "error": redact_log_line(str(e))})
+            return
+        if u.path == "/api/proxies/batch-delete":
+            try:
+                result = delete_proxies(body.get("ids"))
+                self._json(200 if result.get("ok") else 400, result)
+            except Exception as e:
+                self._json(400, {"ok": False, "error": redact_log_line(str(e))})
+            return
+        if u.path == "/api/proxies/delete-invalid":
+            try:
+                result = delete_proxies(body.get("ids"), invalid_only=True)
+                self._json(200 if result.get("ok") else 400, result)
             except Exception as e:
                 self._json(400, {"ok": False, "error": redact_log_line(str(e))})
             return
